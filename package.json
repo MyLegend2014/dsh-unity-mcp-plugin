@@ -4,6 +4,9 @@
   "private": true,
   "description": "Shows the live status of the mcp-manager-managed Unity MCP server under the composer, with a reconnect button that appears only while the server is unavailable.",
   "type": "module",
+  "peerDependencies": {
+    "react": "^18.3.1 || ^19.3.1"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -16,7 +19,9 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "assets",
+    "screenshots.json"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
