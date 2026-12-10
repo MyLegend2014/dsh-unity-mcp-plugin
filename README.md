@@ -14,11 +14,12 @@ the server on request.
 
 ## How it works
 
-The Unity server is owned by DSH's built-in `mcp-manager`; this bundle only observes and restarts it.
+The server entry is owned by DSH's built-in `mcp-manager`; this bundle contributes it and then
+observes and restarts it.
 
 | Half | File | Responsibility |
 |---|---|---|
-| Host | [`index.js`](index.js) | Registers the two tools over `ctx.mcpManager` (`list`, `restart`). |
+| Host | [`index.js`](index.js) | Registers the `unity` server with `ctx.mcpManager`, and the two tools over it (`list`, `restart`). |
 | Client | [`client.js`](client.js) | One page-wide store over the Host's `mcpManager.watch` stream, plus the dock strip. |
 
 State is pushed, never polled: `mcpManager.watch` sends the full server list on subscription and again
@@ -51,24 +52,32 @@ disagree.
 
 ## Prerequisites
 
-The `unity` server must already exist in the profile's `mcp-manager` configuration:
+Only **MCP for Unity** itself: a running Unity Editor with the MCP bridge listening on
+`http://127.0.0.1:8080/mcp`. No profile edit is needed — the plugin registers the `unity` server with
+`mcp-manager` on load, and its lifetime is the plugin's.
+
+If Unity listens elsewhere, override the endpoint in the plugin config:
 
 ```yaml
-- id: mcp-manager
+- id: unity-mcp-status
   config:
-    servers:
-      unity:
-        transport: streamable-http
-        url: http://127.0.0.1:8080/mcp
-        toolCallTimeoutMs: 120000
-        reconnect:
-          enabled: true
-          initialDelayMs: 500
-          maxDelayMs: 30000
-          maxAttempts: 100000
+    url: http://127.0.0.1:9090/mcp
 ```
 
-This bundle deliberately registers no MCP client and no server name.
+### If you already declare the server yourself
+
+A deployment that hand-writes `mcp-manager`'s `config.servers.unity` keeps that entry: registration
+refuses a name that is already configured, so the plugin detects it and only observes. To make that
+intent explicit — and to stop the plugin trying at all — set:
+
+```yaml
+- id: unity-mcp-status
+  config:
+    register: false
+```
+
+The plugin still never creates an `mcp-client` row of its own; it either registers through the
+manager or observes the entry the manager already has.
 
 ## Install
 
@@ -84,7 +93,8 @@ client entry added while the page is open is not injected into the already-loade
 - `reconnect.maxAttempts: 100000` means a closed Unity Editor leaves the server in `reconnecting` for
   a long time rather than reaching `gave-up`, which is why the retry state — not only the terminal
   failure — offers the button.
-- Turning the bundle off hides the strip and removes both tools; the Unity connection is unaffected.
+- Turning the bundle off removes the server it registered, both tools, and the strip. An entry you
+  declared yourself is left untouched.
 - `remote` and `remote.mcpManager` are both declared in the Client `inject`: the dynamic facade
   requires the exact name it is read through, and `ctx.remote` alone is not covered by
   `'remote.mcpManager'`.

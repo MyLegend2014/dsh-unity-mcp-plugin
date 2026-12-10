@@ -42,7 +42,8 @@ window.__ModuleLoader__.load({
         'state.loadFailed': 'Unity MCP · failed to load',
         'state.unclosed': 'Unity MCP · restart DSH to recover',
         'state.cleanupFailed': 'Unity MCP · restart DSH to recover',
-        'state.absent': 'Unity MCP · not configured',
+        'state.absent': 'Unity MCP · server not registered',
+        'tip.absent': ' The plugin registers it on load; check that the plugin is enabled and config.register is true.',
         'state.unknown': 'Unity MCP · unknown state',
         'state.loading': 'Unity MCP · reading status…',
         'action.reconnect': 'Reconnect',
@@ -67,7 +68,8 @@ window.__ModuleLoader__.load({
         'state.loadFailed': 'Unity MCP · 加载失败',
         'state.unclosed': 'Unity MCP · 需重启 DSH 恢复',
         'state.cleanupFailed': 'Unity MCP · 需重启 DSH 恢复',
-        'state.absent': 'Unity MCP · 未配置',
+        'state.absent': 'Unity MCP · 服务器未注册',
+        'tip.absent': ' 插件会在加载时注册；请确认插件已启用且 config.register 为 true。',
         'state.unknown': 'Unity MCP · 状态未知',
         'state.loading': 'Unity MCP · 读取状态…',
         'action.reconnect': '重连',
@@ -96,7 +98,7 @@ window.__ModuleLoader__.load({
      */
     function classify(view) {
       if (view === undefined) {
-        return { tone: 'idle', copyKey: 'state.absent', params: {}, canReconnect: false }
+        return { tone: 'idle', copyKey: 'state.absent', params: {}, canReconnect: false, tailKey: 'tip.absent', tailParams: {} }
       }
       const status = view.status
       switch (status.state) {

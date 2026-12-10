@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Unity MCP status and reconnect",
-    "description": "Keeps a small status line under the composer showing the live connection state of the mcp-manager-managed Unity MCP server, and offers a Reconnect button only while that server is unavailable. Also adds the unity_mcp_status and unity_mcp_reconnect conversation tools. The plugin only observes and restarts the server: the unity entry stays in the profile's mcp-manager configuration, and no MCP client or server name is registered here. Turn it off to hide the strip and remove both tools; the Unity connection itself is unaffected.",
+    "description": "Connects DSH to the Unity Editor through MCP and keeps a small status line under the composer showing that connection live, with a Reconnect button shown only while Unity is unavailable. Installing is the whole setup: the plugin registers the unity server with mcp-manager itself, so no profile edit is needed, and it accepts an endpoint override in its config for a Unity bridge on another port. It also adds the unity_mcp_status and unity_mcp_reconnect conversation tools. If you already declare config.servers.unity yourself, that entry is kept and only observed; set config.register to false to make that explicit. Turning the plugin off removes the server, both tools, and the strip.",
     "detail": "docs/DETAIL.md"
   }
 }

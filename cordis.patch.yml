@@ -1,7 +1,21 @@
-# One row: the package's main entry is the Host half (the two conversation
-# tools), and `dsh.client` makes the web app load ./client.js as the browser
-# half (the composer status strip). Neither half registers an MCP server: the
-# `unity` entry stays owned by the profile's `mcp-manager` row.
+# One row: the package's main entry is the Host half (server contribution plus
+# the two conversation tools), and `dsh.client` makes the web app load
+# ./client.js as the browser half (the composer status strip).
+#
+# The config below is what the plugin already defaults to; it is spelled out so
+# the tunables are visible and overridable in place. `url` follows MCP for
+# Unity's own listener — change it if Unity listens elsewhere. Set
+# `register: false` to keep a `unity` entry you declare yourself under
+# mcp-manager's `config.servers`; the plugin then only observes it.
 - insert:
     - id: unity-mcp-status
       name: '@local/dsh-unity-mcp-plugin'
+      config:
+        url: http://127.0.0.1:8080/mcp
+        register: true
+        toolCallTimeoutMs: 120000
+        reconnect:
+          enabled: true
+          initialDelayMs: 500
+          maxDelayMs: 30000
+          maxAttempts: 100000

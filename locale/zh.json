@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Unity MCP 状态与重连",
-    "description": "在聊天输入框下方常驻一条很小的状态条，显示由 mcp-manager 托管的 Unity MCP 服务器的实时连接状态；只有当该服务器不可用时才显示「重连」按钮。同时提供 unity_mcp_status 与 unity_mcp_reconnect 两个对话工具。插件只观测和重连，unity 条目仍归 profile 的 mcp-manager 配置所有，这里不会创建 MCP 客户端，也不会注册服务器名。关闭插件即隐藏状态条并移除两个工具，Unity 连接本身不受影响。",
+    "description": "通过 MCP 把 DSH 接到 Unity 编辑器，并在聊天输入框下方常驻一条很小的状态条实时显示该连接；只有当 Unity 不可用时才显示「重连」按钮。装完即可用：插件会自己向 mcp-manager 注册 unity 服务器，无需改 profile；Unity 桥接端口不同时可在插件配置里覆盖端点。同时提供 unity_mcp_status 与 unity_mcp_reconnect 两个对话工具。若你已在 config.servers.unity 自行声明该条目，插件会保留并只做观测；把 config.register 设为 false 可明确表达这一点。关闭插件会移除服务器、两个工具和状态条。",
     "detail": "docs/DETAIL.md"
   }
 }

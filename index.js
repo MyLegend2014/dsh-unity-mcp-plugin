@@ -1,10 +1,12 @@
 /**
- * Host half: two model-facing tools over the `mcp-manager`-managed Unity server.
+ * Host half: contributes the Unity MCP server entry and exposes two tools over it.
  *
- * The plugin observes and restarts only. DSH's `mcp-manager` owns the `unity`
- * server entry (profile patch `config.servers.unity`), so this half never
- * registers a server, creates an `mcp-client` row, or reuses the `unity`
- * `serverName`.
+ * By default this plugin REGISTERS the `unity` server with `mcp-manager`
+ * (`ctx.mcpManager.register`), so installing the bundle is the whole setup: no
+ * profile edit, and the entry's lifetime is the plugin's. A deployment that
+ * already owns a `unity` entry — a hand-written `config.servers.unity` — keeps
+ * it, because registration refuses a name that is already configured; this half
+ * detects that and falls back to observing the existing entry.
  *
  * Both tools are zero-argument, so the definitions are written directly instead
  * of through a schema DSL: the registry validates `output.schema` at
@@ -13,13 +15,66 @@
  * @module @local/dsh-unity-mcp-plugin
  */
 
-/** Server key this plugin targets: the prerequisite pins it to the manager. */
+/** Server key: also the `mcp__unity__*` tool namespace. */
 const SERVER_NAME = 'unity'
 
 export const name = 'dsh-unity-mcp-plugin'
 
 /** Hard dependencies: the tool registry and the manager that owns the server. */
 export const inject = ['tools', 'mcpManager']
+
+/**
+ * Deployment settings, all optional so an empty `config: {}` is valid.
+ *
+ * `register: false` turns this plugin back into a pure observer for a server the
+ * profile already declares; `reconnect` overrides only the fields it names.
+ *
+ * Written as a Standard Schema rather than a schemastery object: a bundle
+ * resolves its imports from the installation, but schemastery is not exported
+ * to bundles, and Cordis only needs `~standard.validate` (a plugin without
+ * `Config` receives its raw config unchanged).
+ */
+const DEFAULTS = {
+  url: 'http://127.0.0.1:8080/mcp',
+  register: true,
+  toolCallTimeoutMs: 120_000,
+  reconnect: {
+    enabled: true,
+    initialDelayMs: 500,
+    maxDelayMs: 30_000,
+    maxAttempts: 100_000,
+  },
+}
+
+/** Read a positive integer, or fall back to a default. */
+function positiveInt(value, fallback) {
+  return Number.isInteger(value) && value > 0 ? value : fallback
+}
+
+export const Config = {
+  '~standard': {
+    version: 1,
+    vendor: 'dsh-unity-mcp-plugin',
+    validate(input) {
+      const raw = input !== null && typeof input === 'object' ? input : {}
+      const reconnect = raw.reconnect !== null && typeof raw.reconnect === 'object' ? raw.reconnect : {}
+      return {
+        value: {
+          url: typeof raw.url === 'string' && raw.url !== '' ? raw.url : DEFAULTS.url,
+          register: raw.register !== false,
+          toolCallTimeoutMs: positiveInt(raw.toolCallTimeoutMs, DEFAULTS.toolCallTimeoutMs),
+          reconnect: {
+            enabled: reconnect.enabled !== false,
+            initialDelayMs: positiveInt(reconnect.initialDelayMs, DEFAULTS.reconnect.initialDelayMs),
+            maxDelayMs: positiveInt(reconnect.maxDelayMs, DEFAULTS.reconnect.maxDelayMs),
+            maxAttempts: positiveInt(reconnect.maxAttempts, DEFAULTS.reconnect.maxAttempts),
+          },
+        },
+      }
+    },
+  },
+}
+
 
 /**
  * The canonical status mapping shared by the tools and (in copy) the dock strip.
@@ -39,8 +94,10 @@ function describe(view) {
       serverName: SERVER_NAME,
       configured: false,
       state: 'absent',
-      summary: `No MCP server named "${SERVER_NAME}" is configured.`,
-      detail: `mcp-manager lists no "${SERVER_NAME}" entry. Add one under config.servers.${SERVER_NAME}.`,
+      summary: `No MCP server named "${SERVER_NAME}" is registered.`,
+      detail: `This plugin normally registers it on load. Check that the plugin is enabled, or that`
+        + ` config.register is not false; to own the entry yourself, add config.servers.${SERVER_NAME}`
+        + ` with transport streamable-http and url ${DEFAULTS.url}.`,
       canReconnect: false,
     }
   }
@@ -238,11 +295,48 @@ function renderStatus(_args, value) {
 }
 
 /**
- * Register both tools on the tool registry.
+ * Contribute the Unity server to `mcp-manager`, unless one already exists.
+ *
+ * Registration is what makes the bundle self-configuring, but it throws when
+ * the name is taken — a deployment that hand-wrote `config.servers.unity` owns
+ * that entry, and taking it over would fight the profile. A taken name is
+ * therefore not an error: the existing entry is observed instead, which is the
+ * same behaviour as `register: false`.
+ *
+ * @param ctx - context carrying `mcpManager`.
+ * @param config - resolved plugin config.
+ * @returns {string} one of `registered`, `already-configured`, `disabled`.
+ */
+function contributeServer(ctx, config) {
+  if (!config.register) return 'disabled'
+  if (ctx.mcpManager.list().some(view => view.name === SERVER_NAME && view.configured)) {
+    return 'already-configured'
+  }
+  try {
+    ctx.mcpManager.register(SERVER_NAME, {
+      transport: 'streamable-http',
+      url: config.url,
+      toolCallTimeoutMs: config.toolCallTimeoutMs,
+      reconnect: config.reconnect,
+    })
+    return 'registered'
+  } catch (error) {
+    // Lost a race with a concurrent writer, or the entry is momentarily
+    // unresolvable: keep observing rather than failing the whole plugin.
+    console.warn('[unity-mcp-status] could not register the unity server:', error)
+    return 'already-configured'
+  }
+}
+
+/**
+ * Register both tools on the tool registry and contribute the server.
  * @param {object} ctx - registrant context carrying `tools` and `mcpManager`.
+ * @param {object} config - resolved plugin config.
  * @returns {void}
  */
-export function apply(ctx) {
+export function apply(ctx, config) {
+  contributeServer(ctx, config)
+
   ctx.tools.register({
     name: 'unity_mcp_status',
     description: 'Report the live connection state of the mcp-manager-managed Unity MCP server, '
