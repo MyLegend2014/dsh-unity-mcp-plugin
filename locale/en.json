@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Unity MCP status and reconnect",
+    "description": "Keeps a small status line under the composer showing the live connection state of the mcp-manager-managed Unity MCP server, and offers a Reconnect button only while that server is unavailable. Also adds the unity_mcp_status and unity_mcp_reconnect conversation tools. The plugin only observes and restarts the server: the unity entry stays in the profile's mcp-manager configuration, and no MCP client or server name is registered here. Turn it off to hide the strip and remove both tools; the Unity connection itself is unaffected.",
+    "detail": "docs/DETAIL.md"
+  }
+}
