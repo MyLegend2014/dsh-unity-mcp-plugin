@@ -22,10 +22,13 @@ observes and restarts it.
 | Host | [`index.js`](index.js) | Registers the `unity` server with `ctx.mcpManager`, and the two tools over it (`list`, `restart`). |
 | Client | [`client.js`](client.js) | One page-wide store over the Host's `mcpManager.watch` stream, plus the dock strip. |
 
-State is pushed, never polled: `mcpManager.watch` sends the full server list on subscription and again
-after every status or entry change, and reopens itself across carrier generations. A single store is
-mounted once in `apply` because the dock slot is session-scoped (several sessions render the strip)
-while the Unity server is one process-wide instance.
+`mcpManager.watch` sends the full server list on subscription and again after every status or entry
+change, and reopens itself across carrier generations. A streamable-http peer that vanishes silently
+(Unity closed or crashed) produces no close event, so the watch stream can keep reporting `connected`.
+To cover that gap, the client probes the server on an interval (`probeIntervalMs`, default 3s) and
+shows a stale/not-connected state after consecutive probe failures. A single store is mounted once in
+`apply` because the dock slot is session-scoped (several sessions render the strip) while the Unity
+server is one process-wide instance.
 
 ### When the button appears
 
@@ -39,7 +42,7 @@ unavailable **and** a restart could actually recover it.
 | `connecting` (retry) | `connecting (retry N)` | yes |
 | `reconnecting` | `reconnecting i/max` | yes |
 | `closed` | `not connected` | yes |
-| `failed` / `gave-up`, `reconnect-disabled`, `load` | reason-specific | yes |
+| `failed` / `gave-up`, `reconnect-disabled`, `load` | `not connected` | yes |
 | `failed` / `unclosed-generation`, `cleanup` | `restart DSH to recover` | **no** |
 | `waiting-credentials` | `waiting for credentials` | no |
 | `disabled` | `disabled` | no |
@@ -90,9 +93,10 @@ client entry added while the page is open is not injected into the already-loade
 
 ## Notes
 
-- `reconnect.maxAttempts: 100000` means a closed Unity Editor leaves the server in `reconnecting` for
-  a long time rather than reaching `gave-up`, which is why the retry state — not only the terminal
-  failure — offers the button.
+- `reconnect.maxAttempts` defaults to `3`, so a closed Unity Editor reaches `gave-up` quickly and
+  the status strip turns to `not connected` with a **Reconnect** button.
+- `probeIntervalMs` defaults to `3000`; a `connected` view is marked stale after 3 consecutive
+  failed probes, covering silent streamable-http disconnects.
 - Turning the bundle off removes the server it registered, both tools, and the strip. An entry you
   declared yourself is left untouched.
 - `remote` and `remote.mcpManager` are both declared in the Client `inject`: the dynamic facade

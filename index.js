@@ -38,11 +38,16 @@ const DEFAULTS = {
   url: 'http://127.0.0.1:8080/mcp',
   register: true,
   toolCallTimeoutMs: 120_000,
+  // How often the status surface actively probes the server. The manager's
+  // status stream only reports SDK close/error transitions; a streamable-http
+  // peer that vanishes silently (Unity Editor closed or crashed) leaves the
+  // status stuck at `connected`. A periodic probe is the only way to notice.
+  probeIntervalMs: 3_000,
   reconnect: {
     enabled: true,
     initialDelayMs: 500,
     maxDelayMs: 30_000,
-    maxAttempts: 100_000,
+    maxAttempts: 3,
   },
 }
 
@@ -63,6 +68,7 @@ export const Config = {
           url: typeof raw.url === 'string' && raw.url !== '' ? raw.url : DEFAULTS.url,
           register: raw.register !== false,
           toolCallTimeoutMs: positiveInt(raw.toolCallTimeoutMs, DEFAULTS.toolCallTimeoutMs),
+          probeIntervalMs: positiveInt(raw.probeIntervalMs, DEFAULTS.probeIntervalMs),
           reconnect: {
             enabled: reconnect.enabled !== false,
             initialDelayMs: positiveInt(reconnect.initialDelayMs, DEFAULTS.reconnect.initialDelayMs),
@@ -184,7 +190,7 @@ function describe(view) {
           ...base,
           state,
           reason,
-          summary: 'Gave up reconnecting.',
+          summary: 'Not connected.',
           detail: 'The per-outage attempt budget is exhausted and the Unity tools were unregistered; a restart resets the budget.',
           canReconnect: true,
           ...lastError === undefined ? {} : { lastError },
@@ -249,6 +255,32 @@ function viewOf(manager) {
 }
 
 /**
+ * Actively probe the server to detect a silent disconnect the status stream
+ * cannot see. `probe` opens a short-lived independent connection and closes it;
+ * it never touches the live instance. A `connected` status whose probe fails is
+ * the signature of a peer that vanished without an SDK close/error event.
+ *
+ * @param {object} manager - `ctx.mcpManager`.
+ * @param {object} [options] - probe budget options.
+ * @returns {Promise<object>} `{ ok, stage, message }` — always resolved, never throws.
+ */
+async function probeServer(manager, options = {}) {
+  if (manager === undefined || typeof manager.probe !== 'function') {
+    return { ok: undefined, stage: 'unsupported', message: 'probe is unavailable in this DSH build' }
+  }
+  try {
+    const result = await manager.probe(SERVER_NAME, options)
+    return {
+      ok: result.ok === true,
+      stage: result.ok === true ? 'ok' : (result.stage ?? 'probe'),
+      message: result.ok === true ? '' : (result.message ?? 'probe failed'),
+    }
+  } catch (error) {
+    return { ok: false, stage: 'probe', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
  * Flatten a description into the declared output schema's value.
  * @param {object} described - result of {@link describe}.
  * @returns {object} JSON-safe value with only the declared keys.
@@ -258,6 +290,7 @@ function toValue(described) {
   for (const key of [
     'serverName', 'configured', 'state', 'reason', 'summary', 'detail', 'canReconnect',
     'toolCount', 'attempt', 'maxAttempts', 'nextRetryAtMs', 'lastError',
+    'probeOk', 'probeStage', 'probeMessage',
   ]) {
     if (described[key] !== undefined) value[key] = described[key]
   }
@@ -282,6 +315,9 @@ const STATUS_OUTPUT = {
     maxAttempts: { type: 'integer' },
     nextRetryAtMs: { type: 'number' },
     lastError: { type: 'string' },
+    probeOk: { type: 'boolean' },
+    probeStage: { type: 'string' },
+    probeMessage: { type: 'string' },
   },
 }
 
@@ -337,6 +373,12 @@ function contributeServer(ctx, config) {
 export function apply(ctx, config) {
   contributeServer(ctx, config)
 
+  // Expose the resolved probe interval to the Client half, which has no direct
+  // access to plugin config. The strip calls host.call('config') once on mount.
+  if (typeof harness !== 'undefined' && typeof harness.handle === 'function') {
+    harness.handle('config', () => ({ probeIntervalMs: config.probeIntervalMs }))
+  }
+
   ctx.tools.register({
     name: 'unity_mcp_status',
     description: 'Report the live connection state of the mcp-manager-managed Unity MCP server, '
@@ -344,7 +386,28 @@ export function apply(ctx, config) {
     parameters: NO_PARAMETERS,
     output: { schema: STATUS_OUTPUT, render: renderStatus },
     async execute() {
-      return toValue(describe(viewOf(ctx.mcpManager)))
+      const manager = ctx.mcpManager
+      const view = viewOf(manager)
+      const described = describe(view)
+      // The stream can report `connected` after a silent disconnect, so probe
+      // before trusting it. Short budget: this runs inside a tool call.
+      const probe = await probeServer(manager, { timeoutMs: 5_000 })
+      const value = toValue(described)
+      value.probeOk = probe.ok
+      value.probeStage = probe.stage
+      value.probeMessage = probe.message
+      // A healthy status but a failed probe means the peer is gone. Surface it
+      // as a stale connection so the caller is told to reconnect instead of
+      // being reassured by the cached `connected`.
+      if (probe.ok === false && described.state === 'connected') {
+        value.state = 'stale'
+        value.summary = 'Connection appears stale: status says connected but the probe failed.'
+        value.detail = `The manager still reports connected, yet an independent probe failed at`
+          + ` ${probe.stage}: ${probe.message}. Unity may have closed or crashed without a`
+          + ` transport close event. Use unity_mcp_reconnect to rebuild the connection.`
+        value.canReconnect = true
+      }
+      return value
     },
     presentCall: () => ({ card: 'generic', title: 'Unity MCP status', kind: 'other' }),
   })

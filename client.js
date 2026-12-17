@@ -21,6 +21,10 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    // Package-private RPC to our Host half, used to read the resolved probe
+    // interval. Optional: the strip still works with the built-in default.
+    let host = undefined
+    try { host = require('host') } catch (error) { host = undefined }
 
     const NS = 'unityMcp'
     const SERVER = 'unity'
@@ -31,13 +35,15 @@ window.__ModuleLoader__.load({
     const DICTS = {
       en: {
         'state.connected': 'Unity MCP · {count} tools',
+        'state.stale': 'Unity MCP · connection lost — reconnect',
+        'tip.stale': ' The manager still reports connected, but a periodic probe could not reach Unity. It may have closed or crashed.',
         'state.connecting': 'Unity MCP · connecting…',
         'state.connectingRetry': 'Unity MCP · connecting (retry {attempt})',
         'state.reconnecting': 'Unity MCP · reconnecting {attempt}/{max}',
         'state.closed': 'Unity MCP · not connected',
         'state.credentials': 'Unity MCP · waiting for credentials',
         'state.disabled': 'Unity MCP · disabled',
-        'state.gaveUp': 'Unity MCP · gave up reconnecting',
+        'state.gaveUp': 'Unity MCP · not connected',
         'state.reconnectDisabled': 'Unity MCP · not connected',
         'state.loadFailed': 'Unity MCP · failed to load',
         'state.unclosed': 'Unity MCP · restart DSH to recover',
@@ -57,13 +63,15 @@ window.__ModuleLoader__.load({
       },
       zh: {
         'state.connected': 'Unity MCP · {count} 个工具',
+        'state.stale': 'Unity MCP · 连接已断开 — 点击重连',
+        'tip.stale': ' 管理器仍显示已连接，但周期性探测无法联系到 Unity；它可能已关闭或崩溃。',
         'state.connecting': 'Unity MCP · 连接中…',
         'state.connectingRetry': 'Unity MCP · 连接中（第 {attempt} 次重试）',
         'state.reconnecting': 'Unity MCP · 重连中 {attempt}/{max}',
         'state.closed': 'Unity MCP · 未连接',
         'state.credentials': 'Unity MCP · 等待凭据',
         'state.disabled': 'Unity MCP · 已停用',
-        'state.gaveUp': 'Unity MCP · 已放弃重连',
+        'state.gaveUp': 'Unity MCP · 未连接',
         'state.reconnectDisabled': 'Unity MCP · 未连接',
         'state.loadFailed': 'Unity MCP · 加载失败',
         'state.unclosed': 'Unity MCP · 需重启 DSH 恢复',
@@ -103,6 +111,12 @@ window.__ModuleLoader__.load({
       const status = view.status
       switch (status.state) {
         case 'connected':
+          // A silent disconnect leaves the manager at `connected`. The store
+          // overlays a failed probe as `probeStale`; treat it as lost so the
+          // operator gets a Reconnect button instead of a false "all good".
+          if (view.probeStale === true) {
+            return { tone: 'error', copyKey: 'state.stale', params: {}, canReconnect: true, tailKey: 'tip.stale', tailParams: {} }
+          }
           return { tone: 'ok', copyKey: 'state.connected', params: { count: status.toolCount }, canReconnect: false }
 
         case 'connecting':
@@ -230,7 +244,9 @@ window.__ModuleLoader__.load({
         }
 
         const described = snapshot.loaded
-          ? classify(snapshot.view)
+          ? classify(snapshot.stale && snapshot.view !== undefined
+            ? { ...snapshot.view, probeStale: true }
+            : snapshot.view)
           : { tone: 'idle', copyKey: 'state.loading', params: {}, canReconnect: false }
 
         let tip = t(described.copyKey, described.params)
@@ -287,7 +303,10 @@ window.__ModuleLoader__.load({
      * @returns {object} `{ subscribe, getSnapshot, start, reconnect }`.
      */
     function createStore(ctx) {
-      let snapshot = { loaded: false, unavailable: false, view: undefined }
+      // A silent streamable-http disconnect leaves the manager reporting
+      // `connected` forever. `stale` is our own overlay, set when an active
+      // probe fails while the stream still claims the server is up.
+      let snapshot = { loaded: false, unavailable: false, view: undefined, stale: false }
       const listeners = new Set()
 
       const publish = (next) => {
@@ -305,9 +324,16 @@ window.__ModuleLoader__.load({
       /** Cheap structural comparison of two server views. */
       const sameView = (left, right) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
 
+      /** Number of consecutive failed probes before a `connected` view is marked stale. */
+      const PROBE_FAIL_THRESHOLD = 3
+
       /**
-       * Open the manager's stream and fold each full list into the snapshot.
-       * @returns {() => void} cleanup that disposes the stream.
+       * Open the manager's stream and fold each full list into the snapshot,
+       * plus a periodic probe that notices a peer vanishing without any SDK
+       * close/error event. Each stream frame is the authority for the live
+       * state; the probe only overlays `stale` when the stream says `connected`
+       * but the server cannot actually be reached.
+       * @returns {() => void} cleanup that disposes the stream and stops probing.
        */
       const start = () => {
         // `remote.mcpManager` is a declared inject dependency, so it is
@@ -317,7 +343,7 @@ window.__ModuleLoader__.load({
         const manager = remote.mcpManager
         if (manager === undefined || typeof manager.watch !== 'function') {
           reason = 'noManager:' + (manager === undefined ? 'undef' : typeof manager.watch)
-          publish({ loaded: true, unavailable: true, view: undefined })
+          publish({ loaded: true, unavailable: true, view: undefined, stale: false })
           return () => {}
         }
 
@@ -328,13 +354,73 @@ window.__ModuleLoader__.load({
           carrierFailed: () => { /* the supervisor reopens; keep the last state meanwhile */ },
         })
 
+        // Probe budget from the Host config, delivered through our own Host
+        // half. Defaults to 30s until the async config read resolves.
+        let intervalMs = 3_000
+
+        let probeInFlight = false
+        let consecutiveFailures = 0
+        let probeStopped = false
+
+        /** Run one probe and fold its outcome into `stale`. */
+        const runProbe = async () => {
+          // The Remote namespace exposes the manager's probe as `probe`
+          // (`@Remote('probe') probeFromClient`); its only explicit argument is
+          // the server name, with the cancellation signal injected separately.
+          if (probeStopped || probeInFlight || typeof manager.probe !== 'function') return
+          const base = snapshot.view
+          // Only a `connected` view can be falsely reassuring; a stream that
+          // already reports connecting/closed/failed is authoritative.
+          if (base === undefined || base.status?.state !== 'connected') return
+          probeInFlight = true
+          try {
+            const result = await manager.probe(SERVER, signalForProbe())
+            // The Remote call wraps the manager's result in its own
+            // `{ ok: true, value: McpProbeResult }` envelope; the inner `ok` is
+            // the actual probe outcome. Treating the outer ok as success would
+            // hide every failed probe behind a successful RPC.
+            const outcome = result !== null && typeof result === 'object' && 'value' in result
+              ? result.value
+              : result
+            const ok = outcome?.ok === true
+            if (ok) {
+              consecutiveFailures = 0
+              if (snapshot.stale) publish({ ...snapshot, stale: false })
+            } else if (!probeStopped) {
+              consecutiveFailures += 1
+              // Require a short run of failures so one slow probe cannot flash
+              // a false disconnect on an otherwise healthy connection.
+              if (consecutiveFailures >= PROBE_FAIL_THRESHOLD && !snapshot.stale) {
+                publish({ ...snapshot, stale: true })
+              }
+            }
+          } catch (error) {
+            // A probe that cannot even complete counts as a failure.
+            if (!probeStopped) {
+              consecutiveFailures += 1
+              if (consecutiveFailures >= PROBE_FAIL_THRESHOLD && !snapshot.stale) {
+                publish({ ...snapshot, stale: true })
+              }
+            }
+          } finally {
+            probeInFlight = false
+          }
+        }
+
+        // A dedicated controller so disposal aborts any in-flight probe.
+        const probeController = new AbortController()
+        function signalForProbe() { return probeController.signal }
+
         void (async () => {
           try {
             for await (const frame of stream) {
               const list = Array.isArray(frame.value) ? frame.value : []
               const view = list.find(entry => entry.name === SERVER)
               if (!(snapshot.loaded && !snapshot.unavailable && sameView(snapshot.view, view))) {
-                publish({ loaded: true, unavailable: false, view })
+                // A fresh status frame resets any probe-derived staleness: the
+                // manager has spoken again, so trust it until probes disagree.
+                consecutiveFailures = 0
+                publish({ loaded: true, unavailable: false, view, stale: false })
               }
               frame.accept()
             }
@@ -342,11 +428,33 @@ window.__ModuleLoader__.load({
             // Losing the carrier is not losing the server: keep the last state.
             console.error('[unity-mcp-status] status stream stopped:', error)
             reason = 'streamStopped:' + (error && error.message)
-            if (!snapshot.loaded) publish({ loaded: true, unavailable: true, view: undefined })
+            if (!snapshot.loaded) publish({ loaded: true, unavailable: true, view: undefined, stale: false })
           }
         })()
 
-        return () => { stream.dispose() }
+        let timer = setInterval(() => { void runProbe() }, intervalMs)
+
+        // Read the resolved interval from the Host half; rebuild the timer if
+        // it differs from the default. Never let this reject the strip's setup.
+        if (host !== undefined && typeof host.call === 'function') {
+          void host.call('config').then((cfg) => {
+            const next = cfg && Number.isFinite(cfg.probeIntervalMs) && cfg.probeIntervalMs > 0
+              ? cfg.probeIntervalMs : 3_000
+            if (probeStopped || next === intervalMs) return
+            clearInterval(timer)
+            intervalMs = next
+            timer = setInterval(() => { void runProbe() }, intervalMs)
+          }).catch((error) => {
+            console.error('[unity-mcp-status] could not read config:', error)
+          })
+        }
+
+        return () => {
+          probeStopped = true
+          clearInterval(timer)
+          probeController.abort()
+          stream.dispose()
+        }
       }
 
       /**

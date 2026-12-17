@@ -14,8 +14,9 @@
         url: http://127.0.0.1:8080/mcp
         register: true
         toolCallTimeoutMs: 120000
+        probeIntervalMs: 3000
         reconnect:
           enabled: true
           initialDelayMs: 500
           maxDelayMs: 30000
-          maxAttempts: 100000
+          maxAttempts: 3
