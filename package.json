@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-unity-mcp-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Shows the live status of the mcp-manager-managed Unity MCP server under the composer, with a reconnect button that appears only while the server is unavailable.",
   "type": "module",
